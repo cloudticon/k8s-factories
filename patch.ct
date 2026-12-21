@@ -1,0 +1,35 @@
+type Obj = Record<string, unknown>;
+
+const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+const named = (v: unknown): v is Obj & { name: string } => isObj(v) && typeof v.name === "string";
+
+/**
+ * Deep merge for patches. Objects merge key by key; lists whose items all have
+ * a `name` (containers, env, ports, volumes, volumeMounts) merge by name, like
+ * a strategic merge patch; any other list, and any scalar, is replaced.
+ * `undefined` in the patch leaves the base value; `null` removes it.
+ */
+export function merge<T>(base: T, patch: unknown): T {
+  if (patch === undefined) return base;
+  if (patch === null) return undefined as T;
+  if (base === undefined && isObj(patch)) return merge({} as T, patch);
+  if (Array.isArray(base) && Array.isArray(patch) && patch.length && base.every(named) && patch.every(named)) {
+    const out = base.map((b) => ({ ...b }));
+    for (const p of patch) {
+      const i = out.findIndex((b) => b.name === p.name);
+      if (i === -1) out.push(p);
+      else out[i] = merge(out[i], p);
+    }
+    return out as T;
+  }
+  if (isObj(base) && isObj(patch)) {
+    const out: Obj = { ...base };
+    for (const [k, v] of Object.entries(patch)) {
+      const m = merge(out[k], v);
+      if (m === undefined) delete out[k];
+      else out[k] = m;
+    }
+    return out as T;
+  }
+  return patch as T;
+}

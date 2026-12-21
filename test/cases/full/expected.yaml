@@ -1,0 +1,506 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: api-from-ns-gateway-web-worker
+  namespace: test
+spec:
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gateway
+        - podSelector:
+            matchLabels:
+              app: web
+        - podSelector:
+            matchLabels:
+              app: worker
+      ports:
+        - port: 3000
+  podSelector:
+    matchLabels:
+      app: api
+  policyTypes:
+    - Ingress
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: api
+  namespace: test
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: api
+---
+apiVersion: v1
+data:
+  LOG_LEVEL: info
+  PORT: "3000"
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: env-6f627t5gf4
+  namespace: test
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: api
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: api
+  namespace: test
+spec:
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+  selector:
+    app: api
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: web
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: web
+  namespace: test
+spec:
+  ports:
+    - name: http
+      port: 3001
+      targetPort: http
+  selector:
+    app: web
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: redis
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: redis
+  namespace: test
+spec:
+  clusterIP: None
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+  publishNotReadyAddresses: true
+  selector:
+    app: redis
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    reloader.stakater.com/auto: "true"
+  labels:
+    app: api
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: api
+  namespace: test
+spec:
+  selector:
+    matchLabels:
+      app: api
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      containers:
+        - args:
+            - api
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  key: DATABASE_URL
+                  name: db
+            - name: POD
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          envFrom:
+            - configMapRef:
+                name: env-6f627t5gf4
+            - secretRef:
+                name: app
+          image: ghcr.io/acme/app:1
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+          name: api
+          ports:
+            - containerPort: 3000
+              name: http
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          startupProbe:
+            failureThreshold: 24
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+      imagePullSecrets:
+        - name: ghcr
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: web
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: web
+  namespace: test
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: web
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - args:
+            - web
+          image: ghcr.io/acme/app:1
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+          name: web
+          ports:
+            - containerPort: 3001
+              name: http
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          startupProbe:
+            failureThreshold: 24
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: worker
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: worker
+  namespace: test
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: worker
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      containers:
+        - args:
+            - worker
+          image: ghcr.io/acme/app:1
+          livenessProbe:
+            exec:
+              command:
+                - test
+                - -e
+                - /tmp/alive
+            failureThreshold: 3
+            periodSeconds: 30
+            timeoutSeconds: 5
+          name: worker
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          startupProbe:
+            exec:
+              command:
+                - test
+                - -e
+                - /tmp/alive
+            failureThreshold: 24
+            periodSeconds: 5
+          volumeMounts:
+            - mountPath: /tmp
+              name: tmp
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - emptyDir: {}
+          name: tmp
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: api
+  namespace: test
+spec:
+  maxReplicas: 5
+  metrics:
+    - resource:
+        name: cpu
+        target:
+          averageUtilization: 80
+          type: Utilization
+      type: Resource
+  minReplicas: 2
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app: redis
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: redis
+  namespace: test
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis
+  serviceName: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+        - args:
+            - --save
+            - ""
+          image: redis:7
+          name: redis
+          ports:
+            - containerPort: 6379
+              name: redis
+          volumeMounts:
+            - mountPath: /data
+              name: data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 1Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  labels:
+    app: migrate
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: migrate
+  namespace: test
+spec:
+  activeDeadlineSeconds: 900
+  backoffLimit: 6
+  template:
+    metadata:
+      labels:
+        app: migrate
+    spec:
+      containers:
+        - args:
+            - migrate
+          image: ghcr.io/acme/app:1
+          name: migrate
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  labels:
+    app: cleanup
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: cleanup
+  namespace: test
+spec:
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 6
+      template:
+        metadata:
+          labels:
+            app: cleanup
+        spec:
+          containers:
+            - args:
+                - cleanup
+              image: ghcr.io/acme/app:1
+              name: cleanup
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+  schedule: 0 3 * * *
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: app-ingress
+  namespace: test
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: app.example.com
+      http:
+        paths:
+          - backend:
+              service:
+                name: web
+                port:
+                  number: 3001
+            path: /
+            pathType: Prefix
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: app
+  namespace: test
+spec:
+  hostnames:
+    - app.example.com
+  parentRefs:
+    - name: public
+      namespace: gateway
+  rules:
+    - backendRefs:
+        - name: api
+          port: 3000
+      matches:
+        - path:
+            type: PathPrefix
+            value: /webhooks
+    - backendRefs:
+        - name: api
+          port: 3000
+      matches:
+        - path:
+            type: PathPrefix
+            value: /api
+    - backendRefs:
+        - name: web
+          port: 3001
+      matches:
+        - path:
+            type: PathPrefix
+            value: /

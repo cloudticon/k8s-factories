@@ -1,0 +1,17 @@
+import { configMap } from "./k8s.ct";
+import { env, type EnvFromSource } from "./env.ct";
+
+export type Config = EnvFromSource & { name: string; key: (k: string) => ReturnType<typeof env.config> };
+
+/**
+ * A ConfigMap whose name carries a hash of its content (ct's hashedName), so a
+ * changed value renames it and rolls every pod that reads it. Use it in envFrom
+ * or take single keys with `.key("X")`.
+ */
+export function config(name: string, data: Record<string, string | number | boolean>): Config {
+  const strings: Record<string, string> = {};
+  for (const k of Object.keys(data).sort()) strings[k] = String(data[k]);
+  const cm = configMap({ name: hashedName(name, strings), data: strings });
+  const n = cm.metadata.name;
+  return { ...env.configRef(n), name: n, key: (k: string) => env.config(n, k) };
+}

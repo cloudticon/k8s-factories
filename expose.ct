@@ -1,136 +1,50 @@
-import { certificate, gateway, ingress, virtualService } from "./k8s.ct";
-import {
-  type AnyRecord,
-  type Destination,
-  type ExposeConfig,
-  type IngressExposeConfig,
-  type IstioExposeConfig,
-  type Route,
-  type WebAppResult,
-} from "./types.ct";
+import { httpRoute, ingress } from "./k8s.ct";
+import type { App } from "./app.ct";
 
-function isWebAppResult(dest: Destination): dest is WebAppResult {
-  return typeof dest === "object" && dest !== null && "svc" in dest && "deploy" in dest;
+export type GatewayRef = { name: string; namespace?: string; sectionName?: string };
+type Target = App | { app: App; port: string };
+export type HttpExpose = { name: string; hosts: string[]; routes: Record<string, Target>; gateway?: GatewayRef };
+
+let defaultGateway: GatewayRef | undefined;
+/** Sets the Gateway every later expose.http() attaches to (a platform does this once). */
+export const useGateway = (g: GatewayRef) => {
+  defaultGateway = g;
+};
+
+const backend = (t: Target) => ("app" in t ? t.app.ref(t.port) : t.ref());
+// Longest prefix first, then by text: stable output; Gateway API matches the longest prefix anyway.
+const prefixes = (routes: Record<string, Target>) => Object.keys(routes).sort((a, b) => b.length - a.length || (a < b ? -1 : 1));
+
+/** HTTPRoute (Gateway API) for hosts and path prefixes → apps. */
+function http(e: HttpExpose) {
+  const gw = e.gateway ?? defaultGateway;
+  if (!gw) throw new Error(`expose "${e.name}": no gateway (pass gateway or call useGateway)`);
+  const hosts = [...e.hosts].sort();
+  return httpRoute({
+    name: e.name,
+    parentRefs: [{ name: gw.name, namespace: gw.namespace, sectionName: gw.sectionName }],
+    hostnames: hosts,
+    rules: prefixes(e.routes).map((p) => ({
+      matches: [{ path: { type: "PathPrefix", value: p } }],
+      backendRefs: [backend(e.routes[p])],
+    })),
+  } as any);
 }
 
-function extractDestination(dest: Destination) {
-  const svc = isWebAppResult(dest) ? dest.svc : dest;
-  const svcRecord = svc as AnyRecord;
-  const metadata = (svcRecord.metadata ?? {}) as AnyRecord;
-  const spec = (svcRecord.spec ?? svcRecord) as AnyRecord;
-  const ports = (spec.ports ?? []) as Array<{ port: number }>;
-
-  return {
-    host: String(metadata.name ?? svcRecord.name),
-    port: ports[0]?.port,
-  };
-}
-
-function applyIstioExpose(config: IstioExposeConfig) {
-  const { name, host, routes, tls } = config;
-  const validRoutes = routes.filter((route): route is Route => Boolean(route));
-  let gatewayRef = config.gateway ?? "default/default";
-
-  if (tls) {
-    const secretName = tls.secretName ?? `${name}-tls`;
-    const certName = tls.certificateName ?? `${name}-cert`;
-    const shouldCreateCertificate = tls.createCertificate !== false;
-    const shouldCreateGateway = tls.createGateway !== false && !config.gateway;
-
-    if (shouldCreateCertificate) {
-      certificate({
-        name: certName,
-        namespace: "istio-system",
-        secretName,
-        issuerRef: { name: tls.issuer, kind: "ClusterIssuer" },
-        dnsNames: [host],
-      });
-    }
-
-    if (shouldCreateGateway) {
-      const gtw = gateway({
-        name,
-        servers: [
-          {
-            hosts: [host],
-            port: { number: 80, name: "http", protocol: "HTTP" },
-            tls: { httpsRedirect: true },
-          },
-          {
-            hosts: [host],
-            port: { number: 443, name: "https", protocol: "HTTPS" },
-            tls: { mode: "SIMPLE", credentialName: secretName },
-          },
-        ],
-      });
-
-      const gatewayResource = gtw as unknown as {
-        metadata?: { name?: string };
-        name?: string;
-      };
-      gatewayRef = String(gatewayResource.metadata?.name ?? gatewayResource.name);
-    }
-  }
-
-  return virtualService({
-    name,
-    gateways: [gatewayRef],
-    hosts: [host],
-    http: validRoutes.map((route) => {
-      const dest = extractDestination(route.destination);
-      return {
-        match: [{ uri: { prefix: route.prefix } }],
-        route: [
-          {
-            destination: {
-              host: dest.host,
-              port: { number: dest.port },
-            },
-          },
-        ],
-      };
-    }),
+/** Ingress for clusters without Gateway API. `className: ""` means the cluster default. */
+function viaIngress(e: Omit<HttpExpose, "gateway"> & { className?: string; annotations?: Record<string, string>; tlsSecret?: string }) {
+  const hosts = [...e.hosts].sort();
+  const paths = prefixes(e.routes).map((p) => {
+    const b = backend(e.routes[p]);
+    return { path: p, pathType: "Prefix", backend: { service: { name: b.name, port: { number: b.port } } } };
   });
-}
-
-function applyIngressExpose(config: IngressExposeConfig) {
-  const { name, host, routes } = config;
-  const validRoutes = routes.filter((route): route is Route => Boolean(route));
-
   return ingress({
-    name,
-    ...(config.ingressClassName && { ingressClassName: config.ingressClassName }),
-    ...(config.annotations && { annotations: config.annotations }),
-    rules: [
-      {
-        host,
-        http: {
-          paths: validRoutes.map((route) => {
-            const dest = extractDestination(route.destination);
-            return {
-              path: route.prefix,
-              pathType: "Prefix",
-              backend: {
-                service: { name: dest.host, port: { number: dest.port } },
-              },
-            };
-          }),
-        },
-      },
-    ],
-    ...(config.tls && {
-      tls: [{ hosts: [host], secretName: config.tls.secretName }],
-    }),
-  });
+    name: e.name,
+    annotations: e.annotations && Object.keys(e.annotations).length ? e.annotations : undefined,
+    ingressClassName: e.className ? e.className : undefined,
+    rules: hosts.map((host) => ({ host, http: { paths } })),
+    tls: e.tlsSecret ? [{ hosts, secretName: e.tlsSecret }] : undefined,
+  } as any);
 }
 
-function expose(config: ExposeConfig) {
-  switch (config.type) {
-    case "istio":
-      return applyIstioExpose(config);
-    case "ingress":
-      return applyIngressExpose(config);
-  }
-}
-
-export { expose };
+export const expose = { http, ingress: viaIngress };

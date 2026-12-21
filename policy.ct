@@ -1,0 +1,36 @@
+import { networkPolicy } from "./k8s.ct";
+import type { App } from "./app.ct";
+
+/** An app in this namespace, or every pod of another namespace (e.g. the Gateway's). */
+export type Peer = App | { namespace: string };
+
+const isNs = (p: Peer): p is { namespace: string } => "namespace" in p && !("selector" in p);
+const label = (p: Peer) => (isNs(p) ? `ns-${p.namespace}` : p.name);
+
+/**
+ * `policy.allow(worker, { namespace: "gateway" }).to(api, "http")`: only these
+ * peers may reach api's port. Remember the Gateway / Ingress controller when the
+ * app is exposed, or its traffic is dropped.
+ */
+function allow(...from: Peer[]) {
+  return {
+    to(target: App, port?: string) {
+      const peers = [...from].sort((a, b) => (label(a) < label(b) ? -1 : 1));
+      const name = `${target.name}-from-${peers.map(label).join("-")}`;
+      if (name.length > 63) throw new Error(`policy name "${name}" is longer than 63 characters; allow fewer peers per policy`);
+      return networkPolicy({
+        name,
+        podSelector: { matchLabels: target.selector },
+        policyTypes: ["Ingress"],
+        ingress: [{
+          from: peers.map((p) => isNs(p)
+            ? { namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": p.namespace } } }
+            : { podSelector: { matchLabels: p.selector } }),
+          ports: port === undefined ? undefined : [{ port: target.ref(port).port }],
+        }],
+      } as any);
+    },
+  };
+}
+
+export const policy = { allow };

@@ -1,0 +1,2 @@
+import { app, vol } from "./lib/index.ct";
+app.worker({ name: "a", image: "x", volumes: { "/data/db": vol.emptyDir(), "/data-db": vol.emptyDir() } });

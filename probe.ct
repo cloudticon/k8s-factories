@@ -1,0 +1,30 @@
+export type Probe = Record<string, unknown>;
+export type Probes = { startup?: Probe; readiness?: Probe; liveness?: Probe };
+
+const timing = { periodSeconds: 10, timeoutSeconds: 3, failureThreshold: 3 };
+
+/** HTTP GET on a port name or number: startup (up to 2 min), readiness and liveness. */
+const http = (path: string, port: string | number = "http"): Probes => {
+  const get = { httpGet: { path, port } };
+  return {
+    startup: { ...get, periodSeconds: 5, failureThreshold: 24 },
+    readiness: { ...get, ...timing },
+    liveness: { ...get, ...timing, periodSeconds: 20 },
+  };
+};
+
+const tcp = (port: string | number = "http"): Probes => {
+  const sock = { tcpSocket: { port } };
+  return { startup: { ...sock, periodSeconds: 5, failureThreshold: 24 }, readiness: { ...sock, ...timing }, liveness: { ...sock, ...timing, periodSeconds: 20 } };
+};
+
+/** A command; exit 0 = healthy. Used for liveness (and startup) only. */
+const exec = (command: string[]): Probes => ({
+  startup: { exec: { command }, periodSeconds: 5, failureThreshold: 24 },
+  liveness: { exec: { command }, ...timing, periodSeconds: 30, timeoutSeconds: 5 },
+});
+
+export const probe = { http, tcp, exec };
+
+export const probeFields = (p: Probes | undefined) =>
+  p ? { startupProbe: p.startup, readinessProbe: p.readiness, livenessProbe: p.liveness } : {};

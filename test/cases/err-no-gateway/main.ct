@@ -1,0 +1,3 @@
+import { app, expose } from "./lib/index.ct";
+const a = app.web({ name: "a", image: "x", ports: { http: 80 } });
+expose.http({ name: "a", hosts: ["a.example.com"], routes: { "/": a } });

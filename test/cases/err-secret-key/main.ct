@@ -1,0 +1,3 @@
+import { app, secret } from "./lib/index.ct";
+const db = secret("db", { keys: ["DATABASE_URL"] });
+app.worker({ name: "w", image: "x", env: { X: db.key("PASSWORD" as any) } });
