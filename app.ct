@@ -49,6 +49,10 @@ export type AppBase = {
   serviceAccount?: string;
   /** Pod/container hardening; `false` turns the defaults off (images that must run as root). */
   securityContext?: false;
+  /** Numeric user for images whose USER is a name or root (runAsNonRoot needs a numeric one). */
+  runAsUser?: number;
+  /** Group owning mounted volumes; stateful apps default to runAsUser ?? 1000. */
+  fsGroup?: number;
   patch?: Patch;
 };
 
@@ -68,11 +72,32 @@ const sorted = <V>(m: Record<string, V> | undefined) => Object.keys(m ?? {}).sor
 const nonEmpty = <T extends Obj>(o: T | undefined) => (o && Object.keys(o).length ? o : undefined);
 
 function volumeName(mountPath: string) {
-  const n = mountPath.replace(/^\/+|\/+$/g, "").replace(/[^a-z0-9]+/gi, "-").toLowerCase();
+  const n = mountPath.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   return (n || "root").slice(0, 63).replace(/-+$/, "");
 }
 
+function checkVolumeNames(app: string, paths: string[]) {
+  const seen = new Map<string, string>();
+  for (const p of paths) {
+    const n = volumeName(p);
+    const other = seen.get(n);
+    if (other !== undefined) throw new Error(`app "${app}": mount paths "${other}" and "${p}" give the same volume name "${n}"`);
+    seen.set(n, p);
+  }
+}
+
+function checkProbePorts(a: AppBase) {
+  for (const p of Object.values(a.probes ?? {})) {
+    const port = (p as any)?.httpGet?.port ?? (p as any)?.tcpSocket?.port;
+    if (typeof port === "string" && !(a.ports && port in a.ports)) {
+      throw new Error(`app "${a.name}": a probe uses port "${port}", which is not in ports (${Object.keys(a.ports ?? {}).sort().join(", ") || "none"})`);
+    }
+  }
+}
+
 function container(a: AppBase, extraMounts: { name: string; mountPath: string }[] = []) {
+  checkProbePorts(a);
+  checkVolumeNames(a.name, [...Object.keys(a.volumes ?? {}), ...extraMounts.map((m) => m.mountPath)]);
   const mounts = [...sorted(a.volumes).map(([path]) => ({ name: volumeName(path), mountPath: path })), ...extraMounts];
   const ports = sorted(a.ports).map(([name, containerPort]) => ({ name, containerPort }));
   const c: Obj = {
@@ -96,7 +121,7 @@ function podSpec(a: AppBase, extra: Obj = {}, extraMounts: { name: string; mount
   const spec: Obj = {
     serviceAccountName: a.serviceAccount,
     imagePullSecrets: a.imagePullSecrets?.length ? a.imagePullSecrets.map((name) => ({ name })) : undefined,
-    securityContext: a.securityContext === false ? undefined : podSecurity,
+    securityContext: a.securityContext === false ? undefined : { ...podSecurity, runAsUser: a.runAsUser, fsGroup: a.fsGroup },
     containers: [container(a, extraMounts)],
     volumes: volumes.length ? volumes : undefined,
     ...extra,
@@ -127,13 +152,13 @@ function makeApp(a: AppBase): App {
 
 function makeService(a: AppBase, app: App, headless = false) {
   const ports = sorted(a.ports).map(([name, port]) => ({ name, port, targetPort: name }));
-  if (!ports.length) return;
+  if (!ports.length && !headless) return;
   service(merge({
     name: a.name,
     labels: { ...a.labels, ...app.selector },
     selector: app.selector,
-    ports,
-    ...(headless ? { clusterIP: "None" } : {}),
+    ports: ports.length ? ports : undefined,
+    ...(headless ? { clusterIP: "None", publishNotReadyAddresses: true } : {}),
   }, a.patch?.service) as any);
 }
 
@@ -154,6 +179,10 @@ function web(a: AppBase & { replicas?: number; scaling?: Scaling }): App {
   }, a.patch?.workload) as any);
   makeService(a, app);
   if (a.scaling) {
+    const req = (typeof a.resources === "string" ? presets[a.resources] : a.resources)?.requests ?? {};
+    const usesCpu = a.scaling.cpu !== undefined || a.scaling.memory === undefined;
+    if (usesCpu && req.cpu === undefined) throw new Error(`app "${a.name}": scaling on CPU needs resources.requests.cpu`);
+    if (a.scaling.memory !== undefined && req.memory === undefined) throw new Error(`app "${a.name}": scaling on memory needs resources.requests.memory`);
     const metrics = [
       ["cpu", a.scaling.cpu ?? (a.scaling.memory === undefined ? 80 : undefined)],
       ["memory", a.scaling.memory],
@@ -228,7 +257,8 @@ function cron(a: AppBase & JobOpts & { schedule: string; timeZone?: string; conc
 export type Storage = Record<string, string | { size: string; storageClass?: string; accessMode?: string }>;
 
 /** StatefulSet with one volume claim per mount path in `storage`, plus a headless Service. */
-function stateful(a: AppBase & { replicas?: number; storage: Storage }): App {
+function stateful(a0: AppBase & { replicas?: number; storage: Storage }): App {
+  const a = a0.securityContext === false || a0.fsGroup !== undefined ? a0 : { ...a0, fsGroup: a0.runAsUser ?? 1000 };
   const app = makeApp(a);
   const claims = sorted(a.storage).map(([path, s]) => {
     const o = typeof s === "string" ? { size: s } : s;

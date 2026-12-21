@@ -27,4 +27,4 @@ app.stateful({ name: "redis", image: "redis:7", ports: { redis: 6379 }, storage:
 expose.http({ name: "app", hosts: ["app.example.com"], gateway: { name: "public", namespace: "gateway" },
   routes: { "/": web, "/api": api, "/webhooks": { app: api, port: "http" } } });
 expose.ingress({ name: "app-ingress", hosts: ["app.example.com"], className: "traefik", routes: { "/": web } });
-policy.allow(worker, web).to(api, "http");
+policy.allow(worker, web, { namespace: "gateway" }).to(api, "http");

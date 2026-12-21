@@ -1,0 +1,2 @@
+import { app, probe } from "./lib/index.ct";
+app.web({ name: "a", image: "x", ports: { web: 80 }, probes: probe.http("/h") });

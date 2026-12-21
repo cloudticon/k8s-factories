@@ -20,7 +20,7 @@ const worker = app.worker({ name: "worker", image: Values.image, args: ["worker"
 app.job({ name: "migrate", image: Values.image, args: ["migrate"] });
 
 expose.http({ name: "app", hosts: [Values.host], routes: { "/api": api, "/": api } });
-policy.allow(worker).to(api, "http");
+policy.allow(worker, { namespace: "gateway" }).to(api, "http");   // keep the Gateway in
 ```
 
 ## Building blocks
@@ -38,10 +38,10 @@ policy.allow(worker).to(api, "http");
 | `vol.emptyDir / vol.config / vol.secret / vol.claim` | pod volumes, keyed by mount path |
 | `expose.http` | Gateway API `HTTPRoute` (longest prefix first) to the Gateway from `useGateway` or `gateway` |
 | `expose.ingress` | `Ingress` for clusters without Gateway API |
-| `policy.allow(a, b).to(c, "http")` | NetworkPolicy: only `a` and `b` reach `c`'s port |
-| `patch` (on every app) | deep merge into `workload`, `pod`, `container`, `service`; lists of named items (containers, env, ports, volumes) merge by `name`; `null` removes a field |
+| `policy.allow(a, { namespace: "gateway" }).to(c, "http")` | NetworkPolicy: only `a` and pods of namespace `gateway` reach `c`'s port. An exposed app must allow its Gateway / Ingress controller |
+| `patch` (on every app) | deep merge into `workload` and `service` (factory arguments: spec fields at top level), `pod`, `container`; lists of named items (containers, env, ports, volumes) merge by `name`; `null` removes a field (switching `strategy.type` to `Recreate` needs `rollingUpdate: null`) |
 
-Defaults: pods run with `runAsNonRoot` and `RuntimeDefault` seccomp, containers drop all capabilities and disallow privilege escalation (`securityContext: false` turns this off for images that must run as root). Output is deterministic: maps are emitted in key order.
+Defaults: pods run with `runAsNonRoot` and `RuntimeDefault` seccomp (images whose `USER` is a name need `runAsUser: <uid>`; stateful apps get `fsGroup` so their volumes are writable), containers drop all capabilities and disallow privilege escalation (`securityContext: false` turns this off for images that must run as root). Output is deterministic: maps are emitted in key order; `env` keeps the order you write, so `$(VAR)` can use earlier variables. Probes must use one of the app's port names, `scaling` needs `resources.requests`, and `useGateway` / `useSecretSource` must run before the `expose` / `secret` calls they affect.
 
 ## Versions
 

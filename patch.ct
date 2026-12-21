@@ -12,7 +12,8 @@ const named = (v: unknown): v is Obj & { name: string } => isObj(v) && typeof v.
 export function merge<T>(base: T, patch: unknown): T {
   if (patch === undefined) return base;
   if (patch === null) return undefined as T;
-  if (Array.isArray(base) && Array.isArray(patch) && base.every(named) && patch.every(named)) {
+  if (base === undefined && isObj(patch)) return merge({} as T, patch);
+  if (Array.isArray(base) && Array.isArray(patch) && patch.length && base.every(named) && patch.every(named)) {
     const out = base.map((b) => ({ ...b }));
     for (const p of patch) {
       const i = out.findIndex((b) => b.name === p.name);
