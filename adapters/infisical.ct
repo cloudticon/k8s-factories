@@ -1,0 +1,46 @@
+import { resource } from "github.com/cloudticon/k8s@v1.36.1";
+import type { SecretSource } from "../secret.ct";
+import { renderTemplate, sortedKeys } from "./templates.ct";
+
+const infisicalStaticSecret = resource("secrets.infisical.com/v1beta1", "InfisicalStaticSecret", { spec: {} as any });
+
+export type InfisicalOptions = {
+  /** InfisicalAuth (or machine identity) the operator uses. */
+  authRef: { name: string; namespace: string };
+  project: string;
+  environment: string;
+  /** Folder in the project for a secret's `remote` name (default `/<remote>`). */
+  path?: (remote: string) => string;
+  refreshInterval?: string;
+};
+
+/**
+ * Secrets from Infisical through the Infisical operator: one
+ * InfisicalStaticSecret per secret(), creating the Secret of the same name.
+ * Without `keys` every key of the folder is copied; templates become Go
+ * templates (`{{ .KEY.Value }}`).
+ */
+export function infisical(o: InfisicalOptions): SecretSource {
+  return {
+    name: "infisical",
+    provide: (need) => {
+      const ref = (k: string) => `{{ .${k}.Value }}`;
+      const data: Record<string, string> = {};
+      for (const k of [...(need.keys ?? [])].sort()) data[k] = ref(k);
+      for (const k of sortedKeys(need.template)) data[k] = renderTemplate(need.template![k], ref);
+      infisicalStaticSecret({
+        name: need.name,
+        infisicalAuthRef: o.authRef,
+        syncOptions: { refreshInterval: o.refreshInterval ?? "60s" },
+        sources: [{ projectSlug: o.project, environmentSlug: o.environment, secretPath: o.path ? o.path(need.remote) : `/${need.remote}` }],
+        targets: [{
+          name: need.name,
+          namespace: Release.namespace,
+          kind: "Secret",
+          creationPolicy: "Owner",
+          ...(Object.keys(data).length ? { template: { engineVersion: "v1", data } } : {}),
+        }],
+      } as any);
+    },
+  };
+}

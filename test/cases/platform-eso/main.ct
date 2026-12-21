@@ -1,0 +1,9 @@
+import { createPlatform, secret } from "./lib/index.ct";
+import { externalSecrets } from "./lib/adapters/index.ct";
+
+const { app } = createPlatform({ secrets: externalSecrets({ store: { name: "vault" }, key: (r) => `apps/demo/${r}` }) });
+
+const db = secret("db", { keys: ["DATABASE_URL"] });
+const tpl = secret("mail", { template: { SMTP_URL: (k) => `smtp://${k.user}:${k.pass}@smtp.example.com` } });
+secret("all", { remote: "shared" });
+app.worker({ name: "w", image: "x:1", env: { DATABASE_URL: db.key("DATABASE_URL"), SMTP_URL: tpl.key("SMTP_URL") } });

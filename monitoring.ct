@@ -1,0 +1,15 @@
+import type { App } from "./app.ct";
+
+/** What an app exposes for scraping. */
+export type MetricsNeed = { app: App; port: string; path: string };
+/** Creates whatever scrapes the app (nothing by default). */
+export type MonitoringSource = { name: string; provide: (need: MetricsNeed) => void };
+
+export const noMonitoring: MonitoringSource = { name: "none", provide: () => {} };
+
+let current: MonitoringSource = noMonitoring;
+/** Sets the monitoring every later app with `metrics` uses (a platform does this once). */
+export const useMonitoring = (m: MonitoringSource) => {
+  current = m;
+};
+export const monitor = (need: MetricsNeed) => current.provide(need);

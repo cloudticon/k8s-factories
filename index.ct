@@ -6,3 +6,5 @@ export { merge } from "./patch.ct";
 export { policy, type Peer } from "./policy.ct";
 export { probe, type Probe, type Probes } from "./probe.ct";
 export { existing, secret, useSecretSource, type Secret, type SecretNeed, type SecretSource } from "./secret.ct";
+export { monitor, noMonitoring, useMonitoring, type MetricsNeed, type MonitoringSource } from "./monitoring.ct";
+export { createPlatform, type PlatformConfig } from "./platform.ct";

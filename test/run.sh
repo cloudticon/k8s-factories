@@ -11,7 +11,7 @@ for dir in "$root"/test/cases/*/; do
   name="$(basename "$dir")"
   tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
   cp "$dir"/main.ct "$dir"/values.json "$tmp"/
-  mkdir "$tmp/lib" && cp "$root"/*.ct "$tmp/lib/"
+  mkdir "$tmp/lib" && cp "$root"/*.ct "$tmp/lib/" && cp -r "$root/adapters" "$tmp/lib/"
   if ! out="$(ct template test "$tmp" -n test 2>&1)"; then
     if [[ -f "$dir/expected-error.txt" ]] && grep -qF -f "$dir/expected-error.txt" <<<"$out"; then
       echo "ok   $name (expected error)"; continue

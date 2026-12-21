@@ -1,0 +1,113 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: w
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: w
+  namespace: test
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: w
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app: w
+    spec:
+      containers:
+        - env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  key: DATABASE_URL
+                  name: db
+            - name: SMTP_URL
+              valueFrom:
+                secretKeyRef:
+                  key: SMTP_URL
+                  name: mail
+          image: x:1
+          name: w
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: db
+  namespace: test
+spec:
+  data:
+    - remoteRef:
+        key: apps/demo/db
+        property: DATABASE_URL
+      secretKey: DATABASE_URL
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: vault
+  target:
+    creationPolicy: Owner
+    name: db
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: mail
+  namespace: test
+spec:
+  dataFrom:
+    - extract:
+        key: apps/demo/mail
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: vault
+  target:
+    creationPolicy: Owner
+    name: mail
+    template:
+      data:
+        SMTP_URL: smtp://{{ .user }}:{{ .pass }}@smtp.example.com
+      engineVersion: v2
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: ct
+    ct.cloudticon.com/instance: test
+  name: all
+  namespace: test
+spec:
+  dataFrom:
+    - extract:
+        key: apps/demo/shared
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: vault
+  target:
+    creationPolicy: Owner
+    name: all
