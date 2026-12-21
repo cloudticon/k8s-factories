@@ -1,0 +1,259 @@
+import { cronJob, deployment, horizontalPodAutoscaler, job, podDisruptionBudget, service, statefulSet } from "./k8s.ct";
+import { envFromList, envList, type EnvFromSource, type EnvMap } from "./env.ct";
+import { merge } from "./patch.ct";
+import { probeFields, type Probes } from "./probe.ct";
+
+type Obj = Record<string, unknown>;
+export type Resources = { requests?: Record<string, string | number>; limits?: Record<string, string | number> };
+export type ResourcePreset = "small" | "medium" | "large";
+
+export const presets: Record<ResourcePreset, Resources> = {
+  small: { requests: { cpu: "50m", memory: "128Mi" }, limits: { memory: "256Mi" } },
+  medium: { requests: { cpu: "250m", memory: "256Mi" }, limits: { memory: "512Mi" } },
+  large: { requests: { cpu: "500m", memory: "512Mi" }, limits: { memory: "1Gi" } },
+};
+
+export type Volume =
+  | { emptyDir: { sizeLimit?: string } }
+  | { configMap: { name: string } }
+  | { secret: { secretName: string } }
+  | { persistentVolumeClaim: { claimName: string } };
+
+export const vol = {
+  emptyDir: (sizeLimit?: string): Volume => ({ emptyDir: sizeLimit ? { sizeLimit } : {} }),
+  config: (name: string): Volume => ({ configMap: { name } }),
+  secret: (secretName: string): Volume => ({ secret: { secretName } }),
+  claim: (claimName: string): Volume => ({ persistentVolumeClaim: { claimName } }),
+};
+
+export type Patch = { workload?: Obj; pod?: Obj; container?: Obj; service?: Obj };
+
+export type AppBase = {
+  name: string;
+  image: string;
+  command?: string[];
+  args?: string[];
+  /** Named container ports: `{ http: 3000 }`. The Service exposes the same names. */
+  ports?: Record<string, number>;
+  env?: EnvMap;
+  envFrom?: EnvFromSource[];
+  probes?: Probes;
+  resources?: ResourcePreset | Resources;
+  /** Mount path → volume. */
+  volumes?: Record<string, Volume>;
+  labels?: Record<string, string>;
+  /** On the workload object (e.g. reloader annotations). */
+  annotations?: Record<string, string>;
+  podAnnotations?: Record<string, string>;
+  imagePullSecrets?: string[];
+  serviceAccount?: string;
+  /** Pod/container hardening; `false` turns the defaults off (images that must run as root). */
+  securityContext?: false;
+  patch?: Patch;
+};
+
+export type App = {
+  name: string;
+  /** Pod selector labels. */
+  selector: Record<string, string>;
+  ports: Record<string, number>;
+  /** Service backend for a port name (default: the first port). */
+  ref: (port?: string) => { name: string; port: number };
+};
+
+const podSecurity = { runAsNonRoot: true, seccompProfile: { type: "RuntimeDefault" } };
+const containerSecurity = { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } };
+
+const sorted = <V>(m: Record<string, V> | undefined) => Object.keys(m ?? {}).sort().map((k) => [k, (m ?? {})[k]] as const);
+const nonEmpty = <T extends Obj>(o: T | undefined) => (o && Object.keys(o).length ? o : undefined);
+
+function volumeName(mountPath: string) {
+  const n = mountPath.replace(/^\/+|\/+$/g, "").replace(/[^a-z0-9]+/gi, "-").toLowerCase();
+  return (n || "root").slice(0, 63).replace(/-+$/, "");
+}
+
+function container(a: AppBase, extraMounts: { name: string; mountPath: string }[] = []) {
+  const mounts = [...sorted(a.volumes).map(([path]) => ({ name: volumeName(path), mountPath: path })), ...extraMounts];
+  const ports = sorted(a.ports).map(([name, containerPort]) => ({ name, containerPort }));
+  const c: Obj = {
+    name: a.name,
+    image: a.image,
+    command: a.command,
+    args: a.args,
+    ports: ports.length ? ports : undefined,
+    env: envList(a.env),
+    envFrom: envFromList(a.envFrom),
+    resources: typeof a.resources === "string" ? presets[a.resources] : a.resources,
+    volumeMounts: mounts.length ? mounts : undefined,
+    securityContext: a.securityContext === false ? undefined : containerSecurity,
+    ...probeFields(a.probes),
+  };
+  return merge(c, a.patch?.container);
+}
+
+function podSpec(a: AppBase, extra: Obj = {}, extraMounts: { name: string; mountPath: string }[] = []) {
+  const volumes = sorted(a.volumes).map(([path, v]) => ({ name: volumeName(path), ...v }));
+  const spec: Obj = {
+    serviceAccountName: a.serviceAccount,
+    imagePullSecrets: a.imagePullSecrets?.length ? a.imagePullSecrets.map((name) => ({ name })) : undefined,
+    securityContext: a.securityContext === false ? undefined : podSecurity,
+    containers: [container(a, extraMounts)],
+    volumes: volumes.length ? volumes : undefined,
+    ...extra,
+  };
+  return merge(spec, a.patch?.pod);
+}
+
+function template(a: AppBase, selector: Record<string, string>, spec: Obj) {
+  return { metadata: { labels: { ...a.labels, ...selector }, annotations: nonEmpty(a.podAnnotations) }, spec };
+}
+
+function makeApp(a: AppBase): App {
+  const ports = a.ports ?? {};
+  return {
+    name: a.name,
+    selector: { app: a.name },
+    ports,
+    ref: (port?: string) => {
+      const names = Object.keys(ports).sort();
+      const p = port ?? names[0];
+      if (p === undefined || ports[p] === undefined) {
+        throw new Error(`app "${a.name}" has no port "${p ?? ""}" (ports: ${names.join(", ") || "none"})`);
+      }
+      return { name: a.name, port: ports[p] };
+    },
+  };
+}
+
+function makeService(a: AppBase, app: App, headless = false) {
+  const ports = sorted(a.ports).map(([name, port]) => ({ name, port, targetPort: name }));
+  if (!ports.length) return;
+  service(merge({
+    name: a.name,
+    labels: { ...a.labels, ...app.selector },
+    selector: app.selector,
+    ports,
+    ...(headless ? { clusterIP: "None" } : {}),
+  }, a.patch?.service) as any);
+}
+
+export type Scaling = { min: number; max: number; cpu?: number; memory?: number };
+
+/** HTTP service: Deployment (rolling, no downtime), Service, and HPA + PDB with `scaling`. */
+function web(a: AppBase & { replicas?: number; scaling?: Scaling }): App {
+  const app = makeApp(a);
+  if (a.replicas !== undefined && a.scaling) throw new Error(`app "${a.name}": set replicas or scaling, not both`);
+  deployment(merge({
+    name: a.name,
+    labels: { ...a.labels, ...app.selector },
+    annotations: nonEmpty(a.annotations),
+    replicas: a.scaling ? undefined : a.replicas ?? 1,
+    strategy: { type: "RollingUpdate", rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } },
+    selector: { matchLabels: app.selector },
+    template: template(a, app.selector, podSpec(a)),
+  }, a.patch?.workload) as any);
+  makeService(a, app);
+  if (a.scaling) {
+    const metrics = [
+      ["cpu", a.scaling.cpu ?? (a.scaling.memory === undefined ? 80 : undefined)],
+      ["memory", a.scaling.memory],
+    ].filter(([, v]) => v !== undefined).map(([name, v]) => ({
+      type: "Resource",
+      resource: { name, target: { type: "Utilization", averageUtilization: v } },
+    }));
+    horizontalPodAutoscaler({
+      name: a.name,
+      scaleTargetRef: { apiVersion: "apps/v1", kind: "Deployment", name: a.name },
+      minReplicas: a.scaling.min,
+      maxReplicas: a.scaling.max,
+      metrics,
+    } as any);
+  }
+  if (a.scaling || (a.replicas ?? 1) > 1) {
+    podDisruptionBudget({ name: a.name, maxUnavailable: 1, selector: { matchLabels: app.selector } } as any);
+  }
+  return app;
+}
+
+/** Background process. `singleton` = exactly one pod, never two at once (Recreate). */
+function worker(a: AppBase & { replicas?: number; singleton?: boolean }): App {
+  const app = makeApp(a);
+  if (a.singleton && a.replicas !== undefined && a.replicas !== 1) throw new Error(`app "${a.name}": a singleton has one replica`);
+  deployment(merge({
+    name: a.name,
+    labels: { ...a.labels, ...app.selector },
+    annotations: nonEmpty(a.annotations),
+    replicas: a.singleton ? 1 : a.replicas ?? 1,
+    strategy: a.singleton ? { type: "Recreate" } : { type: "RollingUpdate", rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } },
+    selector: { matchLabels: app.selector },
+    template: template(a, app.selector, podSpec(a)),
+  }, a.patch?.workload) as any);
+  makeService(a, app);
+  return app;
+}
+
+type JobOpts = { backoffLimit?: number; activeDeadlineSeconds?: number; ttlSecondsAfterFinished?: number };
+
+function jobSpec(a: AppBase & JobOpts, selector: Record<string, string>) {
+  return {
+    backoffLimit: a.backoffLimit ?? 6,
+    activeDeadlineSeconds: a.activeDeadlineSeconds,
+    ttlSecondsAfterFinished: a.ttlSecondsAfterFinished,
+    template: template(a, selector, podSpec(a, { restartPolicy: "Never" })),
+  };
+}
+
+/** One-off Job (e.g. migrations). Its spec is immutable: the GitOps tool must recreate it on change. */
+function oneOff(a: AppBase & JobOpts): App {
+  const app = makeApp(a);
+  job(merge({ name: a.name, labels: { ...a.labels, ...app.selector }, annotations: nonEmpty(a.annotations), ...jobSpec(a, app.selector) }, a.patch?.workload) as any);
+  return app;
+}
+
+/** CronJob; overlapping runs are forbidden unless `concurrencyPolicy` says otherwise. */
+function cron(a: AppBase & JobOpts & { schedule: string; timeZone?: string; concurrencyPolicy?: "Allow" | "Forbid" | "Replace" }): App {
+  const app = makeApp(a);
+  cronJob(merge({
+    name: a.name,
+    labels: { ...a.labels, ...app.selector },
+    annotations: nonEmpty(a.annotations),
+    schedule: a.schedule,
+    timeZone: a.timeZone,
+    concurrencyPolicy: a.concurrencyPolicy ?? "Forbid",
+    jobTemplate: { spec: jobSpec(a, app.selector) },
+  }, a.patch?.workload) as any);
+  return app;
+}
+
+export type Storage = Record<string, string | { size: string; storageClass?: string; accessMode?: string }>;
+
+/** StatefulSet with one volume claim per mount path in `storage`, plus a headless Service. */
+function stateful(a: AppBase & { replicas?: number; storage: Storage }): App {
+  const app = makeApp(a);
+  const claims = sorted(a.storage).map(([path, s]) => {
+    const o = typeof s === "string" ? { size: s } : s;
+    return {
+      metadata: { name: volumeName(path) },
+      spec: {
+        accessModes: [o.accessMode ?? "ReadWriteOnce"],
+        storageClassName: o.storageClass,
+        resources: { requests: { storage: o.size } },
+      },
+    };
+  });
+  const mounts = sorted(a.storage).map(([path]) => ({ name: volumeName(path), mountPath: path }));
+  statefulSet(merge({
+    name: a.name,
+    labels: { ...a.labels, ...app.selector },
+    annotations: nonEmpty(a.annotations),
+    serviceName: a.name,
+    replicas: a.replicas ?? 1,
+    selector: { matchLabels: app.selector },
+    template: template(a, app.selector, podSpec(a, {}, mounts)),
+    volumeClaimTemplates: claims,
+  }, a.patch?.workload) as any);
+  makeService(a, app, true);
+  return app;
+}
+
+export const app = { web, worker, job: oneOff, cron, stateful };

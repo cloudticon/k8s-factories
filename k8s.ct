@@ -1,21 +1,15 @@
-import {
-  certificate,
-  deployment,
-  gateway,
-  horizontalPodAutoscaler,
-  ingress,
-  persistentVolumeClaim,
-  service,
-  virtualService,
-} from "github.com/cloudticon/k8s@master";
-
+// Runtime and Gateway API imports, in one place so a version bump is one line.
 export {
+  configMap,
+  cronJob,
   deployment,
-  service,
-  persistentVolumeClaim,
-  horizontalPodAutoscaler,
-  certificate,
-  gateway,
-  virtualService,
   ingress,
-};
+  horizontalPodAutoscaler,
+  job,
+  networkPolicy,
+  persistentVolumeClaim,
+  podDisruptionBudget,
+  service,
+  statefulSet,
+} from "github.com/cloudticon/k8s@v1.36.1";
+export { httpRoute } from "github.com/cloudticon/crds/gateway-api@v1.7.1";

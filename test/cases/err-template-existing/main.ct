@@ -1,0 +1,2 @@
+import { secret } from "./lib/index.ct";
+secret("db", { template: { DATABASE_URL: (k) => k.user } });

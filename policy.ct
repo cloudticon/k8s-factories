@@ -1,0 +1,22 @@
+import { networkPolicy } from "./k8s.ct";
+import type { App } from "./app.ct";
+
+/** `policy.allow(worker, web).to(api, "http")`: only these apps may reach api's port. */
+function allow(...from: App[]) {
+  return {
+    to(target: App, port?: string) {
+      const names = from.map((f) => f.name).sort();
+      return networkPolicy({
+        name: `${target.name}-from-${names.join("-")}`.slice(0, 63).replace(/-+$/, ""),
+        podSelector: { matchLabels: target.selector },
+        policyTypes: ["Ingress"],
+        ingress: [{
+          from: names.map((n) => ({ podSelector: { matchLabels: from.find((f) => f.name === n)!.selector } })),
+          ports: port === undefined ? undefined : [{ port: target.ref(port).port }],
+        }],
+      } as any);
+    },
+  };
+}
+
+export const policy = { allow };

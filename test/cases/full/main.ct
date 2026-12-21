@@ -1,0 +1,30 @@
+import { app, config, env, expose, policy, probe, secret, vol } from "./lib/index.ct";
+
+const cfg = config("env", { LOG_LEVEL: "info", PORT: 3000 });
+const db = secret("db", { keys: ["DATABASE_URL"] });
+
+const api = app.web({
+  name: "api", image: "ghcr.io/acme/app:1", args: ["api"],
+  ports: { http: 3000 },
+  env: { DATABASE_URL: db.key("DATABASE_URL"), POD: env.field("metadata.name") },
+  envFrom: [cfg, env.secretRef("app")],
+  probes: probe.http("/health"),
+  resources: "small",
+  scaling: { min: 2, max: 5 },
+  imagePullSecrets: ["ghcr"],
+  annotations: { "reloader.stakater.com/auto": "true" },
+});
+const web = app.web({ name: "web", image: "ghcr.io/acme/app:1", args: ["web"], ports: { http: 3001 }, probes: probe.http("/health") });
+const worker = app.worker({
+  name: "worker", image: "ghcr.io/acme/app:1", args: ["worker"], singleton: true,
+  probes: probe.exec(["test", "-e", "/tmp/alive"]), volumes: { "/tmp": vol.emptyDir() },
+});
+app.job({ name: "migrate", image: "ghcr.io/acme/app:1", args: ["migrate"], activeDeadlineSeconds: 900 });
+app.cron({ name: "cleanup", image: "ghcr.io/acme/app:1", args: ["cleanup"], schedule: "0 3 * * *" });
+app.stateful({ name: "redis", image: "redis:7", ports: { redis: 6379 }, storage: { "/data": "1Gi" }, securityContext: false,
+  patch: { container: { args: ["--save", ""] } } });
+
+expose.http({ name: "app", hosts: ["app.example.com"], gateway: { name: "public", namespace: "gateway" },
+  routes: { "/": web, "/api": api, "/webhooks": { app: api, port: "http" } } });
+expose.ingress({ name: "app-ingress", hosts: ["app.example.com"], className: "traefik", routes: { "/": web } });
+policy.allow(worker, web).to(api, "http");
