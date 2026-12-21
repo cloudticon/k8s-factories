@@ -1,0 +1,19 @@
+import { resource } from "github.com/cloudticon/k8s@v1.36.1";
+import type { MonitoringSource } from "../monitoring.ct";
+
+const serviceMonitorKind = resource("monitoring.coreos.com/v1", "ServiceMonitor", { spec: {} as any });
+
+/** Prometheus Operator: a ServiceMonitor per app with `metrics`. */
+export function serviceMonitor(o: { interval?: string; labels?: Record<string, string> } = {}): MonitoringSource {
+  return {
+    name: "service-monitor",
+    provide: ({ app, port, path }) => {
+      serviceMonitorKind({
+        name: app.name,
+        labels: o.labels,
+        selector: { matchLabels: app.selector },
+        endpoints: [{ port, path, ...(o.interval ? { interval: o.interval } : {}) }],
+      } as any);
+    },
+  };
+}

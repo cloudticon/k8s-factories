@@ -2,6 +2,7 @@ import { cronJob, deployment, horizontalPodAutoscaler, job, podDisruptionBudget,
 import { envFromList, envList, type EnvFromSource, type EnvMap } from "./env.ct";
 import { merge } from "./patch.ct";
 import { probeFields, type Probes } from "./probe.ct";
+import { monitor } from "./monitoring.ct";
 
 type Obj = Record<string, unknown>;
 export type Resources = { requests?: Record<string, string | number>; limits?: Record<string, string | number> };
@@ -53,6 +54,8 @@ export type AppBase = {
   runAsUser?: number;
   /** Group owning mounted volumes; stateful apps default to runAsUser ?? 1000. */
   fsGroup?: number;
+  /** Scrape this port (and path, default /metrics) with the platform's monitoring. */
+  metrics?: { port: string; path?: string };
   patch?: Patch;
 };
 
@@ -150,6 +153,14 @@ function makeApp(a: AppBase): App {
   };
 }
 
+function makeMetrics(a: AppBase, app: App) {
+  if (!a.metrics) return;
+  if (!(a.ports && a.metrics.port in a.ports)) {
+    throw new Error(`app "${a.name}": metrics port "${a.metrics.port}" is not in ports (${Object.keys(a.ports ?? {}).sort().join(", ") || "none"})`);
+  }
+  monitor({ app, port: a.metrics.port, path: a.metrics.path ?? "/metrics" });
+}
+
 function makeService(a: AppBase, app: App, headless = false) {
   const ports = sorted(a.ports).map(([name, port]) => ({ name, port, targetPort: name }));
   if (!ports.length && !headless) return;
@@ -178,6 +189,7 @@ function web(a: AppBase & { replicas?: number; scaling?: Scaling }): App {
     template: template(a, app.selector, podSpec(a)),
   }, a.patch?.workload) as any);
   makeService(a, app);
+  makeMetrics(a, app);
   if (a.scaling) {
     const req = (typeof a.resources === "string" ? presets[a.resources] : a.resources)?.requests ?? {};
     const usesCpu = a.scaling.cpu !== undefined || a.scaling.memory === undefined;
@@ -218,6 +230,7 @@ function worker(a: AppBase & { replicas?: number; singleton?: boolean }): App {
     template: template(a, app.selector, podSpec(a)),
   }, a.patch?.workload) as any);
   makeService(a, app);
+  makeMetrics(a, app);
   return app;
 }
 
@@ -283,6 +296,7 @@ function stateful(a0: AppBase & { replicas?: number; storage: Storage }): App {
     volumeClaimTemplates: claims,
   }, a.patch?.workload) as any);
   makeService(a, app, true);
+  makeMetrics(a, app);
   return app;
 }
 

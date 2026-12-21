@@ -1,0 +1,22 @@
+import { createPlatform, probe, secret, expose } from "./lib/index.ct";
+import { infisical, serviceMonitor } from "./lib/adapters/index.ct";
+
+const { app } = createPlatform({
+  gateway: { name: "public", namespace: "gateway" },
+  secrets: infisical({ authRef: { name: "krs-auth", namespace: "infisical" }, project: "quokka", environment: "prod" }),
+  monitoring: serviceMonitor({ interval: "30s" }),
+  defaults: { imagePullSecrets: ["ghcr"], annotations: { "secrets.infisical.com/auto-reload": "true" }, resources: "small" },
+});
+
+const db = secret("db", {
+  keys: ["username", "password"],
+  template: { DATABASE_URL: (k) => `postgres://${k.username}:${k.password}@pg-rw.databases:5432/quokka` },
+});
+const appSecret = secret("app");
+
+const api = app.web({
+  name: "api", image: "ghcr.io/acme/app:1", ports: { http: 3000 },
+  env: { DATABASE_URL: db.key("DATABASE_URL") }, envFrom: [appSecret],
+  probes: probe.http("/health"), metrics: { port: "http" },
+});
+expose.http({ name: "api", hosts: ["api.example.com"], routes: { "/": api } });

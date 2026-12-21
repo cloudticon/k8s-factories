@@ -1,0 +1,2 @@
+import { app } from "./lib/index.ct";
+app.web({ name: "a", image: "x", ports: { http: 80 }, metrics: { port: "metrics" } });

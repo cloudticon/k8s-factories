@@ -1,0 +1,7 @@
+/** Renders a secret template function into the store's template syntax. */
+export function renderTemplate(fn: (k: Record<string, string>) => string, ref: (key: string) => string): string {
+  const keys = new Proxy({}, { get: (_t, key) => (typeof key === "string" ? ref(key) : "") }) as Record<string, string>;
+  return fn(keys);
+}
+
+export const sortedKeys = <V>(m: Record<string, V> | undefined) => Object.keys(m ?? {}).sort();

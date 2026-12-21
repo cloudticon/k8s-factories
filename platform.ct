@@ -1,0 +1,37 @@
+import { app, type AppBase } from "./app.ct";
+import { merge } from "./patch.ct";
+import { useGateway, type GatewayRef } from "./expose.ct";
+import { useMonitoring, type MonitoringSource } from "./monitoring.ct";
+import { useSecretSource, type SecretSource } from "./secret.ct";
+
+export type PlatformConfig = {
+  gateway?: GatewayRef;
+  secrets?: SecretSource;
+  monitoring?: MonitoringSource;
+  /** Merged under every app's own settings (e.g. imagePullSecrets, annotations, resources). */
+  defaults?: Partial<AppBase>;
+};
+
+type AppFn<A> = (a: A) => ReturnType<typeof app.web>;
+const withDefaults = <A extends AppBase>(fn: AppFn<A>, d: Partial<AppBase> | undefined): AppFn<A> =>
+  (a: A) => fn(d ? (merge(d, a) as A) : a);
+
+/**
+ * A platform: the cluster-specific choices in one place. Call it once, at the
+ * top of the package (or in your organisation's platform package), and use the
+ * returned `app` so the defaults apply.
+ */
+export function createPlatform(cfg: PlatformConfig) {
+  if (cfg.gateway) useGateway(cfg.gateway);
+  if (cfg.secrets) useSecretSource(cfg.secrets);
+  if (cfg.monitoring) useMonitoring(cfg.monitoring);
+  return {
+    app: {
+      web: withDefaults(app.web, cfg.defaults),
+      worker: withDefaults(app.worker, cfg.defaults),
+      job: withDefaults(app.job, cfg.defaults),
+      cron: withDefaults(app.cron, cfg.defaults),
+      stateful: withDefaults(app.stateful, cfg.defaults),
+    },
+  };
+}
