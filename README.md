@@ -58,7 +58,7 @@ Error: main.ct:3:8: replcas: unknown field "replcas" [invalid-input]
   hint: did you mean "replicas"?
 ```
 
-This also covers the fields inside `resources`, `probes` (`startup`, `readiness`, `liveness`), `scaling`, `metrics`, `storage`, `routes`, `gateway`, the four parts of `patch` and the `defaults` of a platform. Not checked here: the fields inside each part of `patch`, inside a volume and inside a single probe; they go to the manifest and ct validates them there. Numbers are integers, except quantities in `resources`. `null` is an error too (leave the option out, or write `value ?? undefined`), with three exceptions: inside `patch` it removes a field, in `env` it leaves the variable out, and in an option of an app from `createPlatform` it removes the platform's default.
+This also covers the fields inside `resources`, `probes` (`startup`, `readiness`, `liveness`), `scaling`, `metrics`, `storage`, `routes`, `gateway`, the four parts of `patch` and the `defaults` of a platform. Not checked here: the fields inside each part of `patch`, inside a volume and inside a single probe; they go to the manifest and ct validates them there. Numbers are integers, except quantities in `resources`. `null` is an error too (leave the option out, or write `value ?? undefined`), with four exceptions: inside a part of `patch` it removes a field, in `env` it leaves the variable out, in a quantity of `resources` it leaves the quantity out, and in an option of an app from a `createPlatform` with `defaults` it removes the platform's default (without `defaults` it is an error as everywhere else).
 
 The TypeScript types (`AppBase`, `HttpExpose`, `PlatformConfig`, ...) come from the same schemas.
 

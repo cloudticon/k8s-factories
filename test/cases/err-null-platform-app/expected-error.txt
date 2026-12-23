@@ -1,0 +1,3 @@
+main.ct:4:20
+resurces: unknown field "resurces"
+did you mean "resources"?

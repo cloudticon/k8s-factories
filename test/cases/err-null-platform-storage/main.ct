@@ -1,0 +1,4 @@
+import { createPlatform } from "github.com/cloudticon/k8s-factories@v0.0.0-test";
+
+const platform = createPlatform({ defaults: { image: "x" } });
+platform.app.stateful({ name: "a", storage: { "/data": { size: "1Gi", sise: null } } } as any);

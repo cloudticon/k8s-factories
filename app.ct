@@ -12,7 +12,7 @@ type Obj = Record<string, unknown>;
 
 // Quantities stay open: `cpu: 0.5` is valid and z.number() takes integers only.
 const quantities = z.record(typed<string | number>());
-const resourcesSchema = z.object({ requests: quantities.optional(), limits: quantities.optional() });
+export const resourcesSchema = z.object({ requests: quantities.optional(), limits: quantities.optional() });
 export type Resources = Infer<typeof resourcesSchema>;
 const presetSchema = z.enum(["small", "medium", "large"]);
 export type ResourcePreset = Infer<typeof presetSchema>;
@@ -309,7 +309,7 @@ const cron = defineFactory(z.object({
   return app;
 });
 
-const claimSchema = z.object({ size: z.string(), storageClass: z.string().optional(), accessMode: z.string().optional() });
+export const claimSchema = z.object({ size: z.string(), storageClass: z.string().optional(), accessMode: z.string().optional() });
 const storageSchema = z.record(typed<string | Infer<typeof claimSchema>>());
 export type Storage = Infer<typeof storageSchema>;
 
