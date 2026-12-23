@@ -1,0 +1,4 @@
+main.ct:3:15
+unknown field "imagePullSecret"
+defaults.imagePullSecret
+did you mean "imagePullSecrets"?

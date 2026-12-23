@@ -1,16 +1,23 @@
-import { app, type AppBase } from "./app.ct";
+import { defineFactory, z, type Infer, type ZType } from "./k8s.ct";
+import { app, appShape, checkResources, type AppBase } from "./app.ct";
+import { open } from "./input.ct";
 import { merge } from "./patch.ct";
-import { useGateway, type GatewayRef } from "./expose.ct";
+import { gatewaySchema, useGateway } from "./expose.ct";
 import { useMonitoring, type MonitoringSource } from "./monitoring.ct";
 import { useSecretSource, type SecretSource } from "./secret.ct";
 
-export type PlatformConfig = {
-  gateway?: GatewayRef;
-  secrets?: SecretSource;
-  monitoring?: MonitoringSource;
-  /** Merged under every app's own settings (e.g. imagePullSecrets, annotations, resources). */
-  defaults?: Partial<AppBase>;
-};
+type Shape = Record<string, ZType<any>>;
+const partial = <S extends Shape>(shape: S) =>
+  Object.fromEntries(Object.entries(shape).map(([k, t]) => [k, t.optional()])) as { [K in keyof S]: ZType<Infer<S[K]> | undefined> };
+
+const platformSchema = z.object({
+  gateway: gatewaySchema.optional().describe("Default Gateway of expose.http."),
+  secrets: open<SecretSource>().optional().describe("What delivers every secret() (default: it already exists)."),
+  monitoring: open<MonitoringSource>().optional().describe("What scrapes apps with metrics (default: nothing)."),
+  defaults: z.object(partial(appShape)).optional()
+    .describe("Merged under every app's own settings (e.g. imagePullSecrets, annotations, resources)."),
+});
+export type PlatformConfig = Infer<typeof platformSchema>;
 
 type AppFn<A> = (a: A) => ReturnType<typeof app.web>;
 const withDefaults = <A extends AppBase>(fn: AppFn<A>, d: Partial<AppBase> | undefined): AppFn<A> =>
@@ -21,7 +28,8 @@ const withDefaults = <A extends AppBase>(fn: AppFn<A>, d: Partial<AppBase> | und
  * top of the package (or in your organisation's platform package), and use the
  * returned `app` so the defaults apply.
  */
-export function createPlatform(cfg: PlatformConfig) {
+export const createPlatform = defineFactory(platformSchema, (cfg) => {
+  checkResources(cfg.defaults?.resources, ["defaults"]);
   if (cfg.gateway) useGateway(cfg.gateway);
   if (cfg.secrets) useSecretSource(cfg.secrets);
   if (cfg.monitoring) useMonitoring(cfg.monitoring);
@@ -34,4 +42,4 @@ export function createPlatform(cfg: PlatformConfig) {
       stateful: withDefaults(app.stateful, cfg.defaults),
     },
   };
-}
+});

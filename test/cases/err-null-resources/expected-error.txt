@@ -1,0 +1,4 @@
+main.ct:3:8
+resources: expected
+got null
+the field is optional: leave it out

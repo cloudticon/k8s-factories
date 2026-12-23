@@ -1,7 +1,9 @@
 // Runtime and Gateway API imports, in one place so a version bump is one line.
 export {
+  checkInput,
   configMap,
   cronJob,
+  defineFactory,
   deployment,
   ingress,
   horizontalPodAutoscaler,
@@ -11,5 +13,9 @@ export {
   podDisruptionBudget,
   service,
   statefulSet,
+  z,
+  type Infer,
+  type InferShape,
+  type ZType,
 } from "github.com/cloudticon/k8s@v1.36.1";
 export { httpRoute } from "github.com/cloudticon/crds/gateway-api@v1.7.1";

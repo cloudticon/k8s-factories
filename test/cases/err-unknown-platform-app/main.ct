@@ -1,0 +1,4 @@
+import { createPlatform } from "github.com/cloudticon/k8s-factories@v0.0.0-test";
+
+const { app } = createPlatform({ defaults: { image: "x" } });
+app.web({ name: "a", replcas: 3 } as any);
