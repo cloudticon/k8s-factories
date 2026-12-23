@@ -1,0 +1,1 @@
+main.ct:3:11: env: expected an object, got an array

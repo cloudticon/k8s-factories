@@ -28,6 +28,8 @@ const objectForms: Record<string, TypeDef> = { resources: resourcesSchema._def, 
  * them.
  */
 function keepUnknownNulls(def: TypeDef, own: unknown, merged: unknown): unknown {
+  // A list where an object belongs stays a list: the factory reports it.
+  if (Array.isArray(own) || Array.isArray(merged)) return merged;
   if (!isObject(own) || !isObject(merged) || !(def.properties || def.additionalProperties)) return merged;
   const fields = new Map(Object.entries(def.properties ?? {}));
   const out = { ...(merged as Record<string, unknown>) };
