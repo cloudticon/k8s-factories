@@ -1,0 +1,3 @@
+import { createPlatform } from "github.com/cloudticon/k8s-factories@v0.0.0-test";
+const { app } = createPlatform({ defaults: { imagePullSecrets: ["ghcr"] } });
+app.worker({ name: "a", image: "x", env: [{ name: "A", value: "1" }] as any });

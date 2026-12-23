@@ -1,0 +1,3 @@
+main.ct:4:12
+unknown field "gatway"
+did you mean "gateway"?

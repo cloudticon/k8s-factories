@@ -43,6 +43,107 @@ policy.allow(worker, { namespace: "gateway" }).to(api, "http");   // keep the Ga
 
 Defaults: pods run with `runAsNonRoot` and `RuntimeDefault` seccomp (images whose `USER` is a name need `runAsUser: <uid>`; stateful apps get `fsGroup` so their volumes are writable), containers drop all capabilities and disallow privilege escalation (`securityContext: false` turns this off for images that must run as root). Output is deterministic: maps are emitted in key order; `env` keeps the order you write, so `$(VAR)` can use earlier variables. Probes must use one of the app's port names, `scaling` needs `resources.requests`, and `useGateway` / `useSecretSource` must run before the `expose` / `secret` calls they affect.
 
+## Options
+
+A factory takes only the options below. An option it does not know, a missing required one or a value of the wrong type stops the render, with the path of the option and the place of the call:
+
+```ts
+app.web({ name: "a", image: "x", replcas: 3 });
+```
+
+```
+Error: main.ct:3:8: replcas: unknown field "replcas" [invalid-input]
+    ...
+    at main.ct:3:8
+  hint: did you mean "replicas"?
+```
+
+This also covers the fields inside `resources`, `probes` (`startup`, `readiness`, `liveness`), `scaling`, `metrics`, `storage`, `routes`, `gateway`, the four parts of `patch` and the `defaults` of a platform. Not checked here: the fields inside each part of `patch`, inside a volume and inside a single probe; they go to the manifest and ct validates them there. Numbers are integers, except quantities in `resources`. `null` is an error too (leave the option out, or write `value ?? undefined`), with four exceptions: inside a part of `patch` it removes a field, in `env` it leaves the variable out, in a quantity of `resources` it leaves the quantity out, and in an option of an app from a `createPlatform` with `defaults` it removes the platform's default (without `defaults` it is an error as everywhere else).
+
+The TypeScript types (`AppBase`, `HttpExpose`, `PlatformConfig`, ...) come from the same schemas.
+
+### Every `app.*`
+
+| Option | Type | Default |
+|---|---|---|
+| `name` | string | required |
+| `image` | string | required |
+| `command`, `args` | string[] | the image's own |
+| `ports` | port name → number | none; the Service exposes the same names |
+| `env` | variable → string, number, boolean, `env.secret` / `env.config` / `env.field` or `null` | none |
+| `envFrom` | list of `config()`, `secret()`, `env.secretRef`, `env.configRef` | none |
+| `probes` | `{ startup?, readiness?, liveness? }`, e.g. from `probe.http` | none |
+| `resources` | `"small"`, `"medium"`, `"large"` or `{ requests?, limits? }` | none |
+| `volumes` | mount path → volume, e.g. from `vol.*` | none |
+| `labels` | string → string | only `app: <name>` |
+| `annotations` | string → string, on the workload object | none |
+| `podAnnotations` | string → string | none |
+| `imagePullSecrets` | string[] | none |
+| `serviceAccount` | string | the namespace's default |
+| `securityContext` | `false` turns the hardening off | hardening on |
+| `runAsUser` | integer | the image's user |
+| `fsGroup` | integer | none; `app.stateful`: `runAsUser`, else 1000 |
+| `metrics` | `{ port, path? }`, `port` is a name from `ports`; no effect on `app.job` and `app.cron` | none; `path`: `/metrics` |
+| `patch` | `{ workload?, pod?, container?, service? }`, any fields inside | none |
+
+### `app.web`, also
+
+| Option | Type | Default |
+|---|---|---|
+| `replicas` | integer; not together with `scaling` | 1 |
+| `scaling` | `{ min, max, cpu?, memory? }`, `cpu` and `memory` in % of the request | none; `cpu`: 80 when neither is set |
+
+### `app.worker`, also
+
+| Option | Type | Default |
+|---|---|---|
+| `replicas` | integer | 1 |
+| `singleton` | boolean: exactly one pod, `Recreate` | `false` |
+
+### `app.job`, also
+
+| Option | Type | Default |
+|---|---|---|
+| `backoffLimit` | integer | 6 |
+| `activeDeadlineSeconds` | integer | none |
+| `ttlSecondsAfterFinished` | integer | none |
+
+### `app.cron`: the options of `app.job`, also
+
+| Option | Type | Default |
+|---|---|---|
+| `schedule` | string | required |
+| `timeZone` | string | the cluster's |
+| `concurrencyPolicy` | `"Allow"`, `"Forbid"`, `"Replace"` | `"Forbid"` |
+
+### `app.stateful`, also
+
+| Option | Type | Default |
+|---|---|---|
+| `storage` | mount path → size (`"1Gi"`) or `{ size, storageClass?, accessMode? }` | required; `accessMode`: `ReadWriteOnce` |
+| `replicas` | integer | 1 |
+
+### `expose.http` and `expose.ingress`
+
+| Option | Type | Default |
+|---|---|---|
+| `name` | string | required |
+| `hosts` | string[] | required |
+| `routes` | path prefix → app or `{ app, port }` | required; an app alone: its first port by name |
+| `gateway` (`expose.http` only) | `{ name, namespace?, sectionName? }` | the one from `useGateway` or `createPlatform` |
+| `className` (`expose.ingress` only) | string | the cluster's default class |
+| `annotations` (`expose.ingress` only) | string → string | none |
+| `tlsSecret` (`expose.ingress` only) | string: Secret with the certificate for all `hosts` | no TLS |
+
+### `createPlatform`
+
+| Option | Type | Default |
+|---|---|---|
+| `gateway` | `{ name, namespace?, sectionName? }` | none |
+| `secrets` | `SecretSource` | `existing` |
+| `monitoring` | `MonitoringSource` | `noMonitoring` |
+| `defaults` | the options of every `app.*`, all optional | none |
+
 ## Platform and adapters
 
 Cluster-specific choices live in one `createPlatform` call; adapters ship under `adapters/`:
@@ -81,4 +182,4 @@ The library imports `github.com/cloudticon/k8s@v1.36.1` (the oldest supported Ku
 
 ## Tests
 
-`test/run.sh` renders every `test/cases/*/main.ct` with ct and compares with `expected.yaml` (or checks `expected-error.txt`). `UPDATE=1 test/run.sh` rewrites the expected files. Needs `ct` on PATH.
+`test/run.sh` renders every `test/cases/*/main.ct` with ct and compares with `expected.yaml`, or checks that the render fails with every line of `expected-error.txt`. `UPDATE=1 test/run.sh` rewrites the `expected.yaml` files. `K8S_DIR=<dir> test/run.sh` runs against a local checkout of `cloudticon/k8s` instead of the imported tag; it is copied to a temporary package cache, yours stays as it is. The factories need `defineFactory` from `cloudticon/k8s`, which v1.36.1 does not have yet, so until the import moves to a newer tag the tests need `K8S_DIR`. Needs `ct` on PATH.

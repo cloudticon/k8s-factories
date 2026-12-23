@@ -1,0 +1,3 @@
+main.ct:4:8
+unknown field "replcas"
+did you mean "replicas"?

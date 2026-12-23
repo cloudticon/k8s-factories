@@ -1,0 +1,4 @@
+import { app, expose } from "github.com/cloudticon/k8s-factories@v0.0.0-test";
+
+const web = app.web({ name: "a", image: "x", ports: { http: 80 } });
+expose.ingress({ name: "a", hosts: ["a.example.com"], routes: { "/": web }, tlsSecrt: "tls" } as any);

@@ -1,27 +1,59 @@
-import { app, type AppBase } from "./app.ct";
+import { defineFactory, z, type Factory, type Infer, type TypeDef, type ZType } from "./k8s.ct";
+import { app, appShape, checkResources, claimSchema, resourcesSchema, type App, type AppBase } from "./app.ct";
+import { isObject, open } from "./input.ct";
 import { merge } from "./patch.ct";
-import { useGateway, type GatewayRef } from "./expose.ct";
+import { gatewaySchema, useGateway } from "./expose.ct";
 import { useMonitoring, type MonitoringSource } from "./monitoring.ct";
 import { useSecretSource, type SecretSource } from "./secret.ct";
 
-export type PlatformConfig = {
-  gateway?: GatewayRef;
-  secrets?: SecretSource;
-  monitoring?: MonitoringSource;
-  /** Merged under every app's own settings (e.g. imagePullSecrets, annotations, resources). */
-  defaults?: Partial<AppBase>;
-};
+type Shape = Record<string, ZType<any>>;
+const partial = <S extends Shape>(shape: S) =>
+  Object.fromEntries(Object.entries(shape).map(([k, t]) => [k, t.optional()])) as { [K in keyof S]: ZType<Infer<S[K]> | undefined> };
 
-type AppFn<A> = (a: A) => ReturnType<typeof app.web>;
-const withDefaults = <A extends AppBase>(fn: AppFn<A>, d: Partial<AppBase> | undefined): AppFn<A> =>
-  (a: A) => fn(d ? (merge(d, a) as A) : a);
+const platformSchema = z.object({
+  gateway: gatewaySchema.optional().describe("Default Gateway of expose.http."),
+  secrets: open<SecretSource>().optional().describe("What delivers every secret() (default: it already exists)."),
+  monitoring: open<MonitoringSource>().optional().describe("What scrapes apps with metrics (default: nothing)."),
+  defaults: z.object(partial(appShape)).optional()
+    .describe("Merged under every app's own settings (e.g. imagePullSecrets, annotations, resources)."),
+});
+export type PlatformConfig = Infer<typeof platformSchema>;
+
+// The object form of the options whose schema is open because they take a string too.
+const objectForms: Record<string, TypeDef> = { resources: resourcesSchema._def, storage: z.record(claimSchema)._def };
+
+/**
+ * merge() drops every `null` and `undefined`, also under a name the factory does
+ * not know. Puts those back into the merged options, so that the factory reports
+ * them.
+ */
+function keepUnknownNulls(def: TypeDef, own: unknown, merged: unknown): unknown {
+  // A list where an object belongs stays a list: the factory reports it.
+  if (Array.isArray(own) || Array.isArray(merged)) return merged;
+  if (!isObject(own) || !isObject(merged) || !(def.properties || def.additionalProperties)) return merged;
+  const fields = new Map(Object.entries(def.properties ?? {}));
+  const out = { ...(merged as Record<string, unknown>) };
+  for (const [k, v] of Object.entries(own as object)) {
+    const field = fields.get(k) ?? def.additionalProperties;
+    if (!field) out[k] = v;
+    else if (k in out) out[k] = keepUnknownNulls(field, v, out[k]);
+  }
+  return out;
+}
+
+const withDefaults = <A extends AppBase>(fn: Factory<A, App>, d: Partial<AppBase> | undefined) => {
+  const known = Object.entries(fn.inputSchema.properties ?? {}).map(([k, t]) => [k, objectForms[k] ?? t]);
+  const def: TypeDef = { ...fn.inputSchema, properties: Object.fromEntries(known) };
+  return (a: A): App => fn(d ? (keepUnknownNulls(def, a, merge(d, a)) as A) : a);
+};
 
 /**
  * A platform: the cluster-specific choices in one place. Call it once, at the
  * top of the package (or in your organisation's platform package), and use the
  * returned `app` so the defaults apply.
  */
-export function createPlatform(cfg: PlatformConfig) {
+export const createPlatform = defineFactory(platformSchema, (cfg) => {
+  checkResources(cfg.defaults?.resources, ["defaults"]);
   if (cfg.gateway) useGateway(cfg.gateway);
   if (cfg.secrets) useSecretSource(cfg.secrets);
   if (cfg.monitoring) useMonitoring(cfg.monitoring);
@@ -34,4 +66,4 @@ export function createPlatform(cfg: PlatformConfig) {
       stateful: withDefaults(app.stateful, cfg.defaults),
     },
   };
-}
+});

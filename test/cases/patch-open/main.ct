@@ -1,0 +1,19 @@
+import { app, createPlatform, env } from "github.com/cloudticon/k8s-factories@v0.0.0-test";
+
+// Fields the factories do not know, in every part of `patch`; null removes one.
+app.web({
+  name: "api", image: "x:1", ports: { http: 3000 },
+  resources: { requests: { cpu: 0.5 } },
+  env: { SKIPPED: null, POD: env.field("metadata.name") },
+  patch: {
+    workload: { minReadySeconds: 5, strategy: { type: "Recreate", rollingUpdate: null } },
+    pod: { priorityClassName: "high", securityContext: null },
+    container: { tty: true },
+    service: { sessionAffinity: "ClientIP" },
+  },
+});
+
+// The platform supplies a required field; null removes a default.
+const platform = createPlatform({ defaults: { image: "x:1", resources: "small", imagePullSecrets: ["ghcr"] } });
+platform.app.worker({ name: "worker", resources: null, imagePullSecrets: null } as any);
+platform.app.worker({ name: "worker-2" } as any);

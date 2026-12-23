@@ -1,0 +1,18 @@
+import { app, createPlatform } from "github.com/cloudticon/k8s-factories@v0.0.0-test";
+
+// null in a known field of an app removes the platform's default, at any depth;
+// where there is no default it does nothing.
+const platform = createPlatform({
+  defaults: {
+    image: "x:1", serviceAccount: "runner", labels: { team: "a", tier: "b" }, env: { A: "1", B: "2" },
+    resources: { requests: { cpu: "1", memory: "1Gi" }, limits: { memory: "1Gi" } },
+    patch: { pod: { priorityClassName: "high" } },
+  },
+});
+platform.app.worker({
+  name: "worker", serviceAccount: null, command: null, labels: { tier: null }, env: { A: null },
+  resources: { requests: { cpu: null }, limits: null }, patch: { pod: null, container: null },
+} as any);
+
+// Without a platform, null in a quantity leaves that quantity out.
+app.worker({ name: "plain", image: "x:1", resources: { requests: { cpu: null, memory: "1Gi" } } } as any);
