@@ -19,5 +19,5 @@ export {
   type InferShape,
   type TypeDef,
   type ZType,
-} from "github.com/cloudticon/k8s@v1.36.1";
-export { httpRoute } from "github.com/cloudticon/crds/gateway-api@v1.7.1";
+} from "github.com/cloudticon/k8s@v1.36.2";
+export { httpRoute } from "github.com/cloudticon/crds/gateway-api@v1.7.1+k8s.1";
