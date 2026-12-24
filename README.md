@@ -3,7 +3,7 @@
 Generic building blocks for [ct](https://github.com/cloudticon/ct) packages: apps, config, secrets, probes, exposure through Gateway API, network policy. Nothing here assumes a particular cluster; cluster-specific choices (which Gateway, which secret store) are set once by a platform layer.
 
 ```ts
-import { app, config, env, expose, policy, probe, secret, useGateway } from "github.com/cloudticon/k8s-factories@v1.0.0";
+import { app, config, env, expose, policy, probe, secret, useGateway } from "github.com/cloudticon/k8s-factories@v1.1.0";
 
 useGateway({ name: "public", namespace: "gateway" });          // once per platform / package
 
@@ -45,7 +45,7 @@ Defaults: pods run with `runAsNonRoot` and `RuntimeDefault` seccomp (images whos
 
 ## Options
 
-A factory takes only the options below. An option it does not know, a missing required one or a value of the wrong type stops the render, with the path of the option and the place of the call:
+A factory takes only the options below. An option it does not know, a missing required one or a value of the wrong type stops the render, with the path of the option and the place of the call. This applies since v1.1.0: v1.0.0 ignored an unknown option.
 
 ```ts
 app.web({ name: "a", image: "x", replcas: 3 });
@@ -149,8 +149,8 @@ The TypeScript types (`AppBase`, `HttpExpose`, `PlatformConfig`, ...) come from 
 Cluster-specific choices live in one `createPlatform` call; adapters ship under `adapters/`:
 
 ```ts
-import { createPlatform, secret, expose } from "github.com/cloudticon/k8s-factories@v1.0.0";
-import { infisical, serviceMonitor } from "github.com/cloudticon/k8s-factories@v1.0.0/adapters";
+import { createPlatform, secret, expose } from "github.com/cloudticon/k8s-factories@v1.1.0";
+import { infisical, serviceMonitor } from "github.com/cloudticon/k8s-factories@v1.1.0/adapters";
 
 const { app } = createPlatform({
   gateway: { name: "public", namespace: "gateway" },
@@ -178,8 +178,8 @@ Your own adapter is an object with `provide(need)`: `SecretSource` gets `{ name,
 
 ## Versions
 
-The library imports `github.com/cloudticon/k8s@v1.36.1` (the oldest supported Kubernetes minor) and `github.com/cloudticon/crds/gateway-api@v1.7.1`; `ct lock` unifies `cloudticon/k8s` with the version your package imports. Lock needs your package to import `cloudticon/k8s` at a tag (not `@master`).
+The library imports `github.com/cloudticon/k8s@v1.36.2` (Kubernetes 1.36, the oldest supported minor) and `github.com/cloudticon/crds/gateway-api@v1.7.1+k8s.1` (Gateway API v1.7.1); `ct lock` unifies `cloudticon/k8s` with the version your package imports. Lock needs your package to import `cloudticon/k8s` at a tag (not `@master`).
 
 ## Tests
 
-`test/run.sh` renders every `test/cases/*/main.ct` with ct and compares with `expected.yaml`, or checks that the render fails with every line of `expected-error.txt`. `UPDATE=1 test/run.sh` rewrites the `expected.yaml` files. `K8S_DIR=<dir> test/run.sh` runs against a local checkout of `cloudticon/k8s` instead of the imported tag; it is copied to a temporary package cache, yours stays as it is. The factories need `defineFactory` from `cloudticon/k8s`, which v1.36.1 does not have yet, so until the import moves to a newer tag the tests need `K8S_DIR`. Needs `ct` on PATH.
+`test/run.sh` renders every `test/cases/*/main.ct` with ct and compares with `expected.yaml`, or checks that the render fails with every line of `expected-error.txt`. `UPDATE=1 test/run.sh` rewrites the `expected.yaml` files. `K8S_DIR=<dir> test/run.sh` runs against a local checkout of `cloudticon/k8s` instead of the imported tag; it is copied to a temporary package cache, yours stays as it is. Needs `ct` on PATH.
