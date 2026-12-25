@@ -1,5 +1,14 @@
-export type Probe = Record<string, unknown>;
-export type Probes = { startup?: Probe; readiness?: Probe; liveness?: Probe };
+import { z, type Infer } from "./k8s.ct";
+
+const probeSchema = z.record(z.unknown());
+export type Probe = Infer<typeof probeSchema>;
+
+export const probesSchema = z.object({
+  startup: probeSchema.optional(),
+  readiness: probeSchema.optional(),
+  liveness: probeSchema.optional(),
+});
+export type Probes = Infer<typeof probesSchema>;
 
 const timing = { periodSeconds: 10, timeoutSeconds: 3, failureThreshold: 3 };
 

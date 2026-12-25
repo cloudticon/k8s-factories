@@ -1,0 +1,4 @@
+import { createPlatform } from "github.com/cloudticon/k8s-factories@v0.0.0-test";
+
+const platform = createPlatform({ defaults: { image: "x" } });
+platform.app.worker({ name: "a", resources: { limit: null } } as any);

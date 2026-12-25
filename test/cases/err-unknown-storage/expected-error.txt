@@ -1,0 +1,4 @@
+main.ct:3:13
+unknown field "storageClas"
+storage["/data"].storageClas
+did you mean "storageClass"?

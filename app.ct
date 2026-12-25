@@ -1,12 +1,21 @@
-import { cronJob, deployment, horizontalPodAutoscaler, job, podDisruptionBudget, service, statefulSet } from "./k8s.ct";
+import {
+  cronJob, defineFactory, deployment, horizontalPodAutoscaler, job, podDisruptionBudget, service, statefulSet, z,
+  type Infer, type InferShape, type ZType,
+} from "./k8s.ct";
 import { envFromList, envList, type EnvFromSource, type EnvMap } from "./env.ct";
+import { checkAt, isObject, open, typed } from "./input.ct";
 import { merge } from "./patch.ct";
-import { probeFields, type Probes } from "./probe.ct";
+import { probeFields, probesSchema } from "./probe.ct";
 import { monitor } from "./monitoring.ct";
 
 type Obj = Record<string, unknown>;
-export type Resources = { requests?: Record<string, string | number>; limits?: Record<string, string | number> };
-export type ResourcePreset = "small" | "medium" | "large";
+
+// Quantities stay open: `cpu: 0.5` is valid and z.number() takes integers only.
+const quantities = z.record(typed<string | number>());
+export const resourcesSchema = z.object({ requests: quantities.optional(), limits: quantities.optional() });
+export type Resources = Infer<typeof resourcesSchema>;
+const presetSchema = z.enum(["small", "medium", "large"]);
+export type ResourcePreset = Infer<typeof presetSchema>;
 
 export const presets: Record<ResourcePreset, Resources> = {
   small: { requests: { cpu: "50m", memory: "128Mi" }, limits: { memory: "256Mi" } },
@@ -27,37 +36,45 @@ export const vol = {
   claim: (claimName: string): Volume => ({ persistentVolumeClaim: { claimName } }),
 };
 
-export type Patch = { workload?: Obj; pod?: Obj; container?: Obj; service?: Obj };
+const part = z.record(z.unknown());
+const patchSchema = z.object({
+  workload: part.optional(),
+  pod: part.optional(),
+  container: part.optional(),
+  service: part.optional(),
+});
+export type Patch = Infer<typeof patchSchema>;
 
-export type AppBase = {
-  name: string;
-  image: string;
-  command?: string[];
-  args?: string[];
-  /** Named container ports: `{ http: 3000 }`. The Service exposes the same names. */
-  ports?: Record<string, number>;
-  env?: EnvMap;
-  envFrom?: EnvFromSource[];
-  probes?: Probes;
-  resources?: ResourcePreset | Resources;
-  /** Mount path → volume. */
-  volumes?: Record<string, Volume>;
-  labels?: Record<string, string>;
-  /** On the workload object (e.g. reloader annotations). */
-  annotations?: Record<string, string>;
-  podAnnotations?: Record<string, string>;
-  imagePullSecrets?: string[];
-  serviceAccount?: string;
-  /** Pod/container hardening; `false` turns the defaults off (images that must run as root). */
-  securityContext?: false;
-  /** Numeric user for images whose USER is a name or root (runAsNonRoot needs a numeric one). */
-  runAsUser?: number;
-  /** Group owning mounted volumes; stateful apps default to runAsUser ?? 1000. */
-  fsGroup?: number;
-  /** Scrape this port (and path, default /metrics) with the platform's monitoring. */
-  metrics?: { port: string; path?: string };
-  patch?: Patch;
+/** The options every app factory takes. */
+export const appShape = {
+  name: z.string(),
+  image: z.string(),
+  command: z.array(z.string()).optional(),
+  args: z.array(z.string()).optional(),
+  ports: z.record(z.number()).optional().describe("Named container ports: `{ http: 3000 }`. The Service exposes the same names."),
+  env: open<EnvMap>().optional().describe("Variable name → value or env.secret / env.config / env.field; null leaves it out."),
+  envFrom: z.array(open<EnvFromSource>()).optional().describe("Whole Secrets and ConfigMaps: config(), secret(), env.secretRef, env.configRef."),
+  probes: probesSchema.optional(),
+  resources: typed<ResourcePreset | Resources>().optional().describe("small, medium, large or { requests, limits }."),
+  volumes: z.record(open<Volume>()).optional().describe("Mount path → volume."),
+  labels: z.record(z.string()).optional(),
+  annotations: z.record(z.string()).optional().describe("On the workload object (e.g. reloader annotations)."),
+  podAnnotations: z.record(z.string()).optional(),
+  imagePullSecrets: z.array(z.string()).optional(),
+  serviceAccount: z.string().optional(),
+  securityContext: (z.boolean() as ZType<false>).optional().describe("Pod/container hardening; `false` turns the defaults off (images that must run as root)."),
+  runAsUser: z.number().optional().describe("Numeric user for images whose USER is a name or root (runAsNonRoot needs a numeric one)."),
+  fsGroup: z.number().optional().describe("Group owning mounted volumes; stateful apps default to runAsUser ?? 1000."),
+  metrics: z.object({ port: z.string(), path: z.string().optional() }).optional()
+    .describe("Scrape this port (and path, default /metrics) with the platform's monitoring."),
+  patch: patchSchema.optional().describe("Deep merge into the rendered objects; any field goes, null removes one."),
 };
+export type AppBase = InferShape<typeof appShape>;
+
+/** Checks the part of `resources` its schema leaves open. */
+export function checkResources(resources: unknown, at: string[] = []) {
+  checkAt([...at, "resources"], (isObject(resources) ? resourcesSchema : presetSchema).optional(), resources);
+}
 
 export type App = {
   name: string;
@@ -99,6 +116,7 @@ function checkProbePorts(a: AppBase) {
 }
 
 function container(a: AppBase, extraMounts: { name: string; mountPath: string }[] = []) {
+  checkResources(a.resources);
   checkProbePorts(a);
   checkVolumeNames(a.name, [...Object.keys(a.volumes ?? {}), ...extraMounts.map((m) => m.mountPath)]);
   const mounts = [...sorted(a.volumes).map(([path]) => ({ name: volumeName(path), mountPath: path })), ...extraMounts];
@@ -173,10 +191,20 @@ function makeService(a: AppBase, app: App, headless = false) {
   }, a.patch?.service) as any);
 }
 
-export type Scaling = { min: number; max: number; cpu?: number; memory?: number };
+const scalingSchema = z.object({
+  min: z.number(),
+  max: z.number(),
+  cpu: z.number().optional().describe("Target CPU use in % of the request; 80 when neither cpu nor memory is set."),
+  memory: z.number().optional().describe("Target memory use in % of the request."),
+});
+export type Scaling = Infer<typeof scalingSchema>;
 
 /** HTTP service: Deployment (rolling, no downtime), Service, and HPA + PDB with `scaling`. */
-function web(a: AppBase & { replicas?: number; scaling?: Scaling }): App {
+const web = defineFactory(z.object({
+  ...appShape,
+  replicas: z.number().optional().describe("Fixed number of pods (default 1); not together with scaling."),
+  scaling: scalingSchema.optional().describe("HPA and PDB instead of fixed replicas."),
+}), (a): App => {
   const app = makeApp(a);
   if (a.replicas !== undefined && a.scaling) throw new Error(`app "${a.name}": set replicas or scaling, not both`);
   deployment(merge({
@@ -214,10 +242,14 @@ function web(a: AppBase & { replicas?: number; scaling?: Scaling }): App {
     podDisruptionBudget({ name: a.name, maxUnavailable: 1, selector: { matchLabels: app.selector } } as any);
   }
   return app;
-}
+});
 
 /** Background process. `singleton` = exactly one pod, never two at once (Recreate). */
-function worker(a: AppBase & { replicas?: number; singleton?: boolean }): App {
+const worker = defineFactory(z.object({
+  ...appShape,
+  replicas: z.number().optional().describe("Number of pods (default 1)."),
+  singleton: z.boolean().optional().describe("Exactly one pod, never two at once (Recreate)."),
+}), (a): App => {
   const app = makeApp(a);
   if (a.singleton && a.replicas !== undefined && a.replicas !== 1) throw new Error(`app "${a.name}": a singleton has one replica`);
   deployment(merge({
@@ -232,11 +264,16 @@ function worker(a: AppBase & { replicas?: number; singleton?: boolean }): App {
   makeService(a, app);
   makeMetrics(a, app);
   return app;
-}
+});
 
-type JobOpts = { backoffLimit?: number; activeDeadlineSeconds?: number; ttlSecondsAfterFinished?: number };
+const jobShape = {
+  ...appShape,
+  backoffLimit: z.number().optional().describe("Retries before the Job fails (default 6)."),
+  activeDeadlineSeconds: z.number().optional(),
+  ttlSecondsAfterFinished: z.number().optional(),
+};
 
-function jobSpec(a: AppBase & JobOpts, selector: Record<string, string>) {
+function jobSpec(a: InferShape<typeof jobShape>, selector: Record<string, string>) {
   return {
     backoffLimit: a.backoffLimit ?? 6,
     activeDeadlineSeconds: a.activeDeadlineSeconds,
@@ -246,14 +283,19 @@ function jobSpec(a: AppBase & JobOpts, selector: Record<string, string>) {
 }
 
 /** One-off Job (e.g. migrations). Its spec is immutable: the GitOps tool must recreate it on change. */
-function oneOff(a: AppBase & JobOpts): App {
+const oneOff = defineFactory(z.object(jobShape), (a): App => {
   const app = makeApp(a);
   job(merge({ name: a.name, labels: { ...a.labels, ...app.selector }, annotations: nonEmpty(a.annotations), ...jobSpec(a, app.selector) }, a.patch?.workload) as any);
   return app;
-}
+});
 
 /** CronJob; overlapping runs are forbidden unless `concurrencyPolicy` says otherwise. */
-function cron(a: AppBase & JobOpts & { schedule: string; timeZone?: string; concurrencyPolicy?: "Allow" | "Forbid" | "Replace" }): App {
+const cron = defineFactory(z.object({
+  ...jobShape,
+  schedule: z.string(),
+  timeZone: z.string().optional(),
+  concurrencyPolicy: z.enum(["Allow", "Forbid", "Replace"]).optional().describe("Overlapping runs (default Forbid)."),
+}), (a): App => {
   const app = makeApp(a);
   cronJob(merge({
     name: a.name,
@@ -265,15 +307,22 @@ function cron(a: AppBase & JobOpts & { schedule: string; timeZone?: string; conc
     jobTemplate: { spec: jobSpec(a, app.selector) },
   }, a.patch?.workload) as any);
   return app;
-}
+});
 
-export type Storage = Record<string, string | { size: string; storageClass?: string; accessMode?: string }>;
+export const claimSchema = z.object({ size: z.string(), storageClass: z.string().optional(), accessMode: z.string().optional() });
+const storageSchema = z.record(typed<string | Infer<typeof claimSchema>>());
+export type Storage = Infer<typeof storageSchema>;
 
 /** StatefulSet with one volume claim per mount path in `storage`, plus a headless Service. */
-function stateful(a0: AppBase & { replicas?: number; storage: Storage }): App {
+const stateful = defineFactory(z.object({
+  ...appShape,
+  replicas: z.number().optional().describe("Number of pods (default 1)."),
+  storage: storageSchema.describe("Mount path → size, or { size, storageClass, accessMode }."),
+}), (a0): App => {
   const a = a0.securityContext === false || a0.fsGroup !== undefined ? a0 : { ...a0, fsGroup: a0.runAsUser ?? 1000 };
   const app = makeApp(a);
   const claims = sorted(a.storage).map(([path, s]) => {
+    checkAt(["storage", path], isObject(s) ? claimSchema : z.string(), s);
     const o = typeof s === "string" ? { size: s } : s;
     return {
       metadata: { name: volumeName(path) },
@@ -298,6 +347,6 @@ function stateful(a0: AppBase & { replicas?: number; storage: Storage }): App {
   makeService(a, app, true);
   makeMetrics(a, app);
   return app;
-}
+});
 
 export const app = { web, worker, job: oneOff, cron, stateful };

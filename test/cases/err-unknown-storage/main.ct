@@ -1,0 +1,3 @@
+import { app } from "github.com/cloudticon/k8s-factories@v0.0.0-test";
+
+app.stateful({ name: "a", image: "x", storage: { "/data": { size: "1Gi", storageClas: "ssd" } } } as any);

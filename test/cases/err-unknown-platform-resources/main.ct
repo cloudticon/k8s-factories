@@ -1,0 +1,3 @@
+import { createPlatform } from "github.com/cloudticon/k8s-factories@v0.0.0-test";
+
+createPlatform({ defaults: { resources: { request: { cpu: "1" } } } } as any);
